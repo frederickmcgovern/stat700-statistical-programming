@@ -1,0 +1,1807 @@
+---
+title: "Final Project"
+author: "Frederick McGovern"
+date: "August 1, 2018"
+output:
+  word_document: default
+  pdf_document: default
+  html_document: default
+---
+
+The most recent version of this file and data can be found at
+```
+git clone https://github.com/PeterClaussenSDSU/JoyOfCooking2018.git
+```
+
+The first step to create a recipe database is to process individual recipe files. The files structure was chosen to allow a group of individuals to contribute, and allow individual recipes to be added to the whole, independent of any coordinating files or tables. These files will be stored in:
+```{r}
+# Local folder on lap top
+path.to.recipes <- "./github/JoyOfCooking2018/RecipeTables"
+```
+
+# Libraries Utilized:
+
+Libraries being used for this project include:
+
+```{r}
+# Turn off warning displays for now
+options(warn=-1)
+
+#Libraries being utilized
+library(tools)
+library(stringr)
+library(dplyr)
+library(sqldf)
+library(ggplot2)
+```
+
+# File Name Analysis: 
+
+### Utility Functions
+
+Function filename.fixyear - ensures file name has years that are four digits
+
+```{r}
+# This function will rename files that have two digit years so that they have four digit years
+filename.fix_year <- function(file) {
+  # First we need to extract the Year from the file and determine its length
+  YearToken <- str_extract(file, '\\d+')
+
+  # If we dont have an assigned value for Year in file we will delete it as we dont know what year to assign it to
+  if(is.na(YearToken)){
+      # Print the file name that will be deleted in case we want to research what year it corresponds to
+      print(paste(file, "will be dropped from folder.", sep = " "))
+      # Remove the file from the RecipeTables directory
+      file.remove(file.path(path.to.recipes, file))
+  }
+  # If length of year is two we need to convert it to four and rename file accordingly
+  else if(nchar(YearToken) == 2 ){
+    # Assume any value less than 36 is for year 2000 or greater
+    ifelse(as.numeric(YearToken) < 36, YearUpdate <- paste0("20", YearToken), YearUpdate <- paste0("19", YearToken))
+
+    # Use gsub the replace the two digit year with four digits and assign to variable
+    newfilename <- gsub(YearToken, YearUpdate, file)
+
+    # Rename the file using the variable newfilename
+    file.rename(file.path(path.to.recipes, file), file.path(path.to.recipes, newfilename))
+  }
+}
+```
+
+Function filename.fixupper - ensures file name starts with an uppercase letter 
+
+```{r}
+# Some of the file names dont start with a capital letter. To make everything look pretty later, we will just rename these files so that the first character is capitalized.
+filename.fixupper<- function(file) {
+  if(unlist(gregexpr("[A-Z]", file))[1] != 1){
+    # Replace the first letter with a capital and assign to variable newfilename
+    newfilename <- paste(toupper(substring(file, 1,1)), substring(file, 2), sep="", collapse=" ")
+    
+     # Rename the file using the variable newfilename
+    file.rename(file.path(path.to.recipes, file), file.path(path.to.recipes, newfilename))
+  }
+}
+```
+
+Function filename.fixext - ensures file has 'tab' extension
+
+```{r}
+# We'll make no assumptions about file types. The expected suffix is `.tab`, but we won't assume that all files conform.   Instead, we'll attempt to read all files in the table directory. If the file extension shows that file is of type   'txt' we can just rename the extension to 'tab'. If the file type is not 'txt' or 'tab' then for this exercise we will delete the file from the local folder as we cant guarantee the structure by just renaming the extension.
+filename.fix_ext <- function(file) {
+  if(file_ext(file) == "txt"){
+      # Print the old file name
+      print(paste(file, "will be renamed.", sep = " "))
+      # Rename the file by oulling off the file name without extension and then pasting tab to end of file name.
+      file.rename(file.path(path.to.recipes, file), 
+                  file.path(path.to.recipes, paste(file_path_sans_ext(file), ".", "tab", sep = "")))
+    }
+    else if(file_ext(file) != "tab"){
+      # Print the file name that will be deleted
+      print(paste(file, "will be dropped from folder.", sep = " "))
+      # Remove the file from the RecipeTables directory
+      file.remove(file.path(path.to.recipes, file))
+    }
+}
+```
+
+Get a list of all files in the folder set by the variable path.to.recipes and then fix names as needed using helper functions.
+
+```{r}
+# Generate list of all files
+recipe.files <- list.files(path = path.to.recipes)
+
+for (file in recipe.files) {
+  
+  # Fix file name if it contains a two digit year. We are assuming that year will either already be 2 or 4 digits. If not file will be deleted as we cant tell from what year it applies to.
+  filename.fix_year(file)
+  
+   # If file still exists 
+  if (file.exists(file.path(path.to.recipes, file)) == "TRUE"){
+    
+    # If file name doesnt start with a capital letter we will rename it so that it does so.
+    filename.fixupper(file)
+    
+    # Check to see if we need to fix the file extension. Its possible some of the files have a txt extension instead of a tab extension. We can just rename these.
+    filename.fix_ext(file)
+  }
+}
+```
+
+We can now guarantee all files conform to the specific tab format, and are named appropriately so we recreate the file list and get the number of files
+
+```{r}
+recipe.files <- list.files(path = path.to.recipes, pattern = '*.tab')
+print(paste0("The number of files read is ", length(recipe.files)))
+```
+
+For processing, we'll have have a single organizing structures - a list of tables that have been read from file. We'll use file name for indexes.
+
+```{r}
+recipe.list <- vector("list", length(recipe.files))
+names(recipe.list) <- recipe.files
+
+# Print out the first 10 rows to validate file name looks correct
+head(names(recipe.list), n=10)
+```
+
+# Read Files:
+
+The original specification was for three data columns, and two were to be added by processing file names. Additionally, some people mistakenly used the column 'Units' instead of the column 'Measure'.
+
+A fourth data column was later added, but we won't assume all files conform. 
+
+```{r}
+# The expected column based on original specifications
+expected.columns <- c("Amount","Measure","Ingredient")
+
+# The alternate column list based on misunderstanding of assignment ie Unit used instead of Measure
+alternate.columns <- c("Amount","Unit","Ingredient")
+
+# File project additional columns needed (if not already present)
+added.columns <- c("NDB_No","Year","Recipe")
+```
+
+## Utility functions
+
+### Parse File Name
+
+Function parse.filename - returns a list comprising the name of the recipe and the four digit year
+
+```{r}
+# This function parses the Recipe name and Year from a given file. Year should be four digits
+parse.filename <- function(name) {
+  # Use strsplit to get the Recipe and Year from the file name
+  RecipeToken <-strsplit(name, "\\.")[[1]][1]
+  YearToken <-strsplit(name, "\\.")[[1]][2]
+
+  return(list(Year=YearToken,Recipe=RecipeToken))
+}
+```
+
+### Minimum headers
+
+Does a list of names include the minimum required header names?
+
+```{r}
+# returns true if the list of names has the minimum required headers
+minimum.headers <- function(names) {
+  for(name in expected.columns) {
+    if(!(name %in% names)) {
+      #found a missing identifier
+      for(name in alternate.columns) {
+        if(!(name %in% names)) {
+          #found a missing identifier
+          return(FALSE)
+          }
+        }
+        #all were found
+        return(TRUE)
+          }
+  }
+  #all were found
+  return(TRUE)
+}
+```
+
+### Reorder Columns
+
+reorder.expected.columns - returns a dataframe with the expected columns rearranged in order along with NDB_No if it exists
+
+```{r}
+
+reorder.expected.columns <- function(table){
+  
+  newtable <- c()
+  
+  if("Amount" %in% colnames(table)){
+      AmountIdx <- grep("Amount", colnames(table))
+  } else {
+      AmountIdx <- NULL
+  }
+  
+  if("Measure" %in% colnames(table)){
+      MeasureIdx <- grep("Measure", colnames(table))
+  } else {
+      MeasureIdx <- NULL
+  }
+  
+  if("Ingredients" %in% colnames(table)){
+      IngredientsIdx <- grep("Ingredients", colnames(table))
+  } else {
+      IngredientsIdx <- NULL
+  }
+  
+  if("NDB_No" %in% colnames(table)){
+      NDBIdx <- grep("NDB_No", colnames(table))
+  } else {
+      NDBIdx <- NULL
+  }
+  
+  if (!is.null(AmountIdx) && !is.null(MeasureIdx) && !is.null(IngredientsIdx)){
+    newtable <- data.frame(
+      Amount = table[AmountIdx],
+      Measure = table[MeasureIdx],
+      Ingredient = table[IngredientsIdx],
+      NDB_No = table[NDBIdx]
+      )
+  }
+
+  return(newtable)
+}
+```
+
+We'll try to read each file by first guessing the delimiter. For the time being, I'm assuming either tab-delimited or space-delimited text.
+
+We'll assume the first row is a header row, and that it contains only single words, so we can use `strsplit` to token the row into names. If that doesn't work, we'll try with spaces.
+
+For the files that don't have conforming first lines, we print the file name and header line for further inspection.
+
+```{r}
+conforming.files <- 0
+nonconforming.files <- c()
+
+for(recipe in recipe.files) {
+  file.name <- paste(path.to.recipes,'/',recipe,sep='')
+  current <- NULL
+  #read the first line
+  connection <- file(file.name)
+  first.line <- readLines(connection,n=1)
+  close(connection) #R won't be happy if we don't close the file
+  
+  #if the first line can be split by tabs, then use tabs as delimiter
+  first.tokens <- strsplit(first.line,split='\t')[[1]]
+  
+  #some files will be written with quoted text.
+  #The various `read` functions will strip the quotes,
+  #but here we have to do this manually.
+  first.tokens <- gsub('\"','', first.tokens)
+  
+  #Some files may have leading or trailing spaces in the header names. We want to remove those
+  first.tokens <- trimws(first.tokens)
+
+  if(minimum.headers(first.tokens)) {
+    #read as tab-delimited
+    recipe.list[[recipe]] <- read.table(file.name,
+                                        sep='\t',
+                                        stringsAsFactors = FALSE,
+                                        header=TRUE)
+    conforming.files <- conforming.files + 1
+  } 
+  else {
+    #second guess is spaces.
+    first.tokens <- strsplit(first.line,split=' ')[[1]]
+    first.tokens <-gsub('\"','', first.tokens)
+    if(minimum.headers(first.tokens)) {
+      recipe.list[[recipe]] <- read.table(file.name,
+                                          header=TRUE,
+                                          stringsAsFactors = FALSE)
+      conforming.files <- conforming.files + 1
+    } 
+  else {
+      #save a list for later
+      nonconforming.files <- c(nonconforming.files, recipe)
+    }
+  }
+}
+
+print(paste0("The number of conforming files is ", conforming.files))
+print(paste0("The number of non conforming files is ", length(nonconforming.files)))
+print(nonconforming.files)
+```
+
+Lets visit the non conforming files to see if we can change them to conforming files by changing field names or reordering them
+
+```{r}
+nonconforming.files.fixed <- c()
+
+for(recipe in nonconforming.files){
+    file.name <- paste(path.to.recipes,'/',recipe,sep='')
+    current <- NULL
+    #read the first line
+    connection <- file(file.name)
+    first.line <- readLines(connection,n=1)
+    close(connection) #R won't be happy if we don't close the file
+    
+    table <- read.table(file.name, sep='\t', stringsAsFactors = FALSE, header=TRUE)
+    newtable <- reorder.expected.columns(table)
+
+    if(!is.null(newtable)){
+      recipe.list[[recipe]] <- newtable
+      conforming.files <- conforming.files + 1
+      
+      nonconforming.files.fixed <- c(nonconforming.files.fixed, recipe)
+    }
+}
+# Remove from nonconforming.files any files who names exist in nonconforming.files.fixed. This gives us the list of files that we just couldnt conform
+nonconforming.files <- nonconforming.files %>% setdiff(nonconforming.files.fixed)
+```
+
+We need to remove from our file list any files that we just couldnt conform
+
+```{r}
+
+# Remove from out recipe list the files that didnt conform
+recipe.list <- recipe.list[!(names(recipe.list) %in% nonconforming.files)]
+
+```
+
+Lets look at the number of conforming files and their file names
+
+```{r, echo=FALSE} 
+print(paste0("The number of conforming files is ", conforming.files))
+
+# Show the complete list of conforming files
+print(names(recipe.list))
+```
+
+Lets verify the calculated conforming.files value by comparing to number of columns in record list
+
+```{r} 
+# Let's just check that calculated conforming.files value
+print(paste0("The number of column in the records list is ", length(recipe.list)))
+```
+
+Lets look at the number of non conforming files and their file names
+
+```{r, echo=FALSE} 
+print(paste0("The number of non conforming files is ", length(nonconforming.files)))
+
+# Show the complete list of nonconforming files
+print(nonconforming.files)
+```
+
+# Combining Recipes
+
+## Utility functions
+
+### Reorder Columns
+
+reorder.all.columns - returns a dataframe with the all columns rearranged in order in the proper order
+
+```{r}
+
+# Assumption - All columns exists as named so we dont need to check if they exists -just get index
+reorder.all.columns <- function(table){
+  
+  newtable <- c()
+  
+  AmountIdx <- grep("Amount", colnames(table))
+  MeasureIdx <- grep("Measure", colnames(table))
+  IngredientsIdx <- grep("Ingredient", colnames(table))
+  NDBIdx <- grep("NDB_No", colnames(table))
+  YearIdx <- grep("Year", colnames(table))
+  RecipeIdx <- grep("Recipe", colnames(table))
+  
+  newtable <- data.frame(
+      Amount = table[AmountIdx],
+      Measure = table[MeasureIdx],
+      Ingredient = table[IngredientsIdx],
+      NDB_No = table[NDBIdx],
+      Year = table[YearIdx],
+      Recipe = table[RecipeIdx]
+      )
+  
+  return(newtable)
+}
+```
+
+Our final table will have 6 columns. We'll create a enpty data frame to build from, and keep an empty copy to test the join for each individual recipe table.
+
+```{r}
+join.names <- c(expected.columns, added.columns)
+join.frame <-data.frame(matrix(vector(), nrow=0, ncol=length(join.names),
+                dimnames=list(c(), join.names)),
+                stringsAsFactors=F)
+test.frame <- join.frame
+```
+
+There are some simple inconsistencies in the column names that prevent merging. One simple one to correct is NBD vs NDB.
+
+```{r}
+for(idx in 1:length(recipe.files)) {
+  file.name <- recipe.files[idx]
+  tbl <- recipe.list[[file.name]]
+  if('NBD_No' %in% names(tbl)) {
+    nbd.idx <- which(names(tbl)=='NBD_No')
+    names(tbl)[nbd.idx] <- added.columns[1]
+    recipe.list[[file.name]] <- tbl
+  }else if('NDB' %in% names(tbl)) {
+    nbd.idx <- which(names(tbl)=='NDB')
+    names(tbl)[nbd.idx] <- added.columns[1]
+    recipe.list[[file.name]] <- tbl
+  }else if('ndb' %in% names(tbl)) {
+    nbd.idx <- which(names(tbl)=='ndb')
+    names(tbl)[nbd.idx] <- added.columns[1]
+    recipe.list[[file.name]] <- tbl
+  } else if('NDB_NO' %in% names(tbl)) {
+    nbd.idx <- which(names(tbl)=='NDB_NO')
+    names(tbl)[nbd.idx] <- added.columns[1]
+    recipe.list[[file.name]] <- tbl
+  }  
+}
+```
+
+Correct column name Unit to Measure
+ 
+```{r}
+for(idx in 1:length(recipe.files)) {
+  file.name <- recipe.files[idx]
+  tbl <- recipe.list[[file.name]]
+  if('Unit' %in% names(tbl)) {
+    unit.idx <- which(names(tbl)=='Unit')
+    names(tbl)[unit.idx] <- expected.columns[2]
+    recipe.list[[file.name]] <- tbl
+  }
+}
+```
+
+Correct column name Ingredients to Ingredient
+ 
+```{r}
+for(idx in 1:length(recipe.files)) {
+  file.name <- recipe.files[idx]
+  tbl <- recipe.list[[file.name]]
+  if('Ingredients' %in% names(tbl)) {
+    unit.idx <- which(names(tbl)=='Ingredients')
+    names(tbl)[unit.idx] <- expected.columns[3]
+    recipe.list[[file.name]] <- tbl
+  }
+}
+```
+
+Correct column name Recipes to Recipe
+ 
+```{r}
+for(idx in 1:length(recipe.files)) {
+  file.name <- recipe.files[idx]
+  tbl <- recipe.list[[file.name]]
+  if('Recipes' %in% names(tbl)) {
+    unit.idx <- which(names(tbl)=='Recipes')
+    names(tbl)[unit.idx] <- added.columns[3]
+    recipe.list[[file.name]] <- tbl
+  }
+}
+```
+ 
+Some recipes already have `Year` and `Recipe` columns. If we assume these have correct information, we can join directly. If not, we parse the file name and add `Year` and `Recipe` columns, using the previously defined utility function.
+
+Some may not have `NDB_No`. We can add a dummy variable and attempt to match to Ingredients later.
+
+```{r}
+conforming.tables <- 0
+nonconforming.tables <- c()
+
+for(idx in 1:length(recipe.files)) {
+  file.name <- recipe.files[idx]
+  if(!(file.name %in% nonconforming.files)) {
+    tbl <- recipe.list[[file.name]]
+
+    if(length(names(tbl)) == 3) {
+      # We tested against Ingredient,Amount and Measure, so append an empty NBD_No. 
+      # We will attempt to look up those later. If we sort the data by ingredient, 
+      # and multiple recipes have the same incredients, we may be able to save some searches. 
+      # We also assume missing Year and Recipe so parse the file name for this information.
+      tbl$NDB_No <- NA
+      ids <- parse.filename(file.name)
+      tbl$Year <- ids$Year
+      tbl$Recipe <- ids$Recipe
+    }
+    if(length(names(tbl)) == 4) {
+      # We assume, for now, that the table is missing Year and Recipe, so parse the file name for this information.
+      ids <- parse.filename(file.name)
+      tbl$Year <- ids$Year
+      tbl$Recipe <- ids$Recipe
+    }
+    if(length(names(tbl)) == 5) {
+      # We assume, for now, that the table is missing NBD_No, so append an empty NBD_No
+      tbl$NDB_No <- NA
+    }
+    
+    newtable <- reorder.all.columns(tbl)
+
+    test.tbl <- NULL
+    #put the join in a try block. This will allow us to
+    #process all files without having to stop and fix errors.
+    tryCatch(test.tbl <- rbind(test.frame, newtable[,join.names]),
+             error=function(e) {
+               print(file.name)
+               print(e)
+           })
+    #if we can bind to the empty table, we can merge this table with
+    #the rest
+    if(!is.null(test.tbl)) {
+      join.frame <- rbind(join.frame,tbl[,join.names])
+      conforming.tables <- conforming.tables + 1
+    } else {
+      nonconforming.tables <- c(nonconforming.tables,file.name)
+    }
+  }
+}
+```
+
+Lets look at the number of conforming files. Hopefully, this matches our early number
+
+```{r, echo=FALSE} 
+print(paste0("The number of conforming files is ", conforming.files))
+```
+
+Print out a summary of the join.frame. Current record length for each column is 1139. There are 410 NDB_No's showing NA
+
+```{r}
+summary(join.frame)
+```
+
+The summary shows a max NDB_No of 105053. That seems high when compared to the 3rd qtr value. We may want to revist that in the next section 
+
+
+# Updating data
+
+## Updating\Correcting NDB_No
+
+### Cross Reference to existing NBD_No's
+
+Lets see if we can fill in some of those missing NDB_No's by cross referencing to what we already have
+
+First we will create a dataframe consisting of the ingredients and NDB_No where NDB_No is not null. We will call this data set ndbExists
+
+```{r}
+# I am using sqldf due to my familiarity with SQL and it doesnt like joint names seperated by period. Thus we will just create a copy of join.frame
+combinedRecipes <- join.frame
+
+# Add a temporary column to store the lower case Ingredient. This makes matching easier. We dont want to overwrite our initial Ingredient column though.
+
+combinedRecipes$LowIngredient <- tolower(combinedRecipes$Ingredient)
+
+# Verify that the new column is as expected
+head(combinedRecipes, n=3)
+
+# How many records are in this table. It should match our previous count of 1139
+sqldf('SELECT COUNT(*) as Cnt FROM combinedRecipes')
+
+# This gives us a distinct list of all ingredients with existing NDB_No's.
+ndbExists <- sqldf('SELECT DISTINCT LowIngredient, NDB_No FROM combinedRecipes WHERE NDB_No is not null')
+
+# View a few of the records
+head(ndbExists, n=3)
+
+# How many records are in this table
+sqldf('SELECT COUNT(*) as Cnt FROM ndbExists')
+
+```
+
+There are 729 Ingredients with an assigned NDB_No. This translates to 230 distinct Ingredients/NDB_No
+
+Now, its possible we have different NDB_No's for the same ingredient. Lets create a table called ndbDuplicate to see if we have any duplicates
+
+```{r}
+# Ctrate a data set that contains all Ingredients in matched data. Ingredient is lower case
+ndbDuplicate <- sqldf('SELECT LowIngredient, Cnt FROM (SELECT LowIngredient, count(*) as Cnt FROM ndbExists GROUP BY LowIngredient) A WHERE Cnt > 1')
+
+# Print out the Ingredients that have multiple NDB_No's
+print(ndbDuplicate$LowIngredient)
+```
+
+It seems we do have 11 duplicates.
+
+The first thing I want to do is remove those duplicate records from ndbExists as I dont have a unique Ingredient list do to the duplicate NDB_No. This should remove 22 records leaving us 208 distinct Ingredients
+
+```{r}
+
+ndbExists <- sqldf(c('DELETE FROM ndbExists WHERE LowIngredient IN (SELECT DISTINCT LowIngredient FROM ndbDuplicate)', 'SELECT * from ndbExists'))
+
+# How many records are in this table. We should now have 208 records
+sqldf('SELECT COUNT(*) as Cnt FROM ndbExists')
+```
+
+We need to add back the data from ndbDuplicate with a valid NDB_No. We could look the NDB_No's up on the web but lets first see if the ingredient has an exact match in food_res file to save us some time. If it does we can just use that value
+
+Let's start getting by importing the FOOD_DES file.
+
+```{r}
+ # Code from MidTermPrep file
+ food_des <- read.table("./data/SR-Leg_ASC/FOOD_DES.txt",header=FALSE,sep="^",quote="~")
+ names(food_des) <- c("NDB_No","FdGrp_Cd","Long_Desc","Shrt_Desc",
+ "ComName","ManufacName","Survey","Ref_desc","Refuse","SciName",
+ "N_Factor","Pro_Factor","Fat_Factor","CHO_Factor")
+
+ # Check a few records to see layout
+ head(food_des, n=3)
+```
+
+ Now, lets get a list of Unique ingredients from the food_des file. I am taking the lowercase of Ingredients to make pattern matching easier later.
+
+```{r}
+# We want to return the Ingredient as a lower case to help in matching
+ unique_ingredients <- sqldf('SELECT DISTINCT NDB_No, LOWER(Long_Desc) AS LowIngredient FROM food_des')
+
+ # Check a few records to see layout
+ head(unique_ingredients)
+```
+
+Lets see if any of our ingredients in the duplicate file have exact matches in the unique_ingredients file
+
+```{r}
+
+ndbCorrected <- sqldf('SELECT B.LowIngredient, B.NDB_No FROM ndbDuplicate A INNER JOIN unique_ingredients B ON A.LowIngredient = B.LowIngredient')
+
+print(ndbCorrected)
+```
+
+Looks like we got an exact NDB_No match for 10 out of 11 ingredients. We didnt get a match for milk, whole, 3.25%
+
+Lets insert our corrected records back into our ndbExists table
+
+```{r}
+# Add the records from ndbCorrected into ndbExists
+ndbExists <- rbind(ndbExists, ndbCorrected)
+
+# How many records are in this table. We should now have 218 records
+sqldf('SELECT COUNT(*) as Cnt FROM ndbExists')
+
+```
+
+Now we still have one duplicate, milk, whole, 3.25%. Lets see what the assigned NDB_No's are
+
+```{r}
+sqldf('SELECT DISTINCT LowIngredient, NDB_No FROM combinedRecipes WHERE LowIngredient = \"milk, whole, 3.25%\"')
+
+```
+
+Our options for NDB_No's are 1077 and 1211. We already used 1211 with the ingredient 'Milk, whole, 3.25% milkfat, without added vitamin A and vitamin D'. Since there is no indication that the ingedient '"milk, whole, 3.25%' had vitamins removed and its more likely that vitamin D was added my instinct is to use 1077.
+
+Since there is only one value, I have manually looked the correct values up, which I believe to be 1077.
+
+Lets add a record to with that value
+
+```{r}
+
+ndbManual <- c('milk, whole, 3.25%', 1077)
+
+# Add the records from ndbCorrected into ndbExists
+ndbExists <- rbind(ndbExists, ndbManual)
+
+# How many records are in this table. We should now have 219 records
+sqldf('SELECT COUNT(*) as Cnt FROM ndbExists')
+
+```
+
+At this point we have a table called ndbExists with a unique NDB_No for 219 distinct ingredients. Lets see if we can update some of those null values in the table combinedRecipes
+
+```{r}
+# While I'd prefer an Update statement here, SQLLite doesnt support UPDATE when joining tables. As a result, I am using a select statement to return all the columns from combinedRecipes except the NDB_No. That comes from the ndbExists table. We need a left join as there is no guarentee the ingredient is in the ndbExists table. If it isnt, we just return the existing NBR_No value in combinedRecipes, hence the IFNULL statement. The result set, which has the same number of records as our original combinedRecipes data set is just being saved back to itself
+
+combinedRecipes <- sqldf('SELECT A.Amount, A.Measure, A.Ingredient, A.LowIngredient, IFNULL(B.NDB_No, IFNULL(A.NDB_No, "NA")) AS NDB_No, A.Year, A.Recipe FROM combinedRecipes A LEFT JOIN ndbExists B ON A.LowIngredient = B.LowIngredient')
+
+# Transform NDB_No back to integer
+combinedRecipes <- transform(combinedRecipes, NDB_No = as.numeric(NDB_No))
+  
+```
+
+Our combinedRecipes table should have the same number of records as it did before - 1139. We should have a much lowere NBD_No than the previous 410. Lets see how many nulls we have now. 
+```{r}
+summary(combinedRecipes)
+```
+
+At this point we still have 230 missing values. Let's see if we can do better
+
+### Update missing NBD_No's via parsing to unique_ingredients
+
+### Helper Function
+
+unique_ingredientsref - Function that when given a pattern will return the Ingredient and NDB_No
+
+```{r}
+unique_ingredientsref <- function(x) {
+  unique_ingredients[grep(x, unique_ingredients$LowIngredient, ignore.case = TRUE), c(1,2)]
+}
+```
+
+If you remember, we previously create a data set called unique_ingredients. We can cross reference to that table to see if we get an exact match
+
+```{r}
+
+ndbNullMatch <- sqldf('SELECT DISTINCT A.LowIngredient, B.NDB_No FROM combinedRecipes A INNER JOIN unique_ingredients B ON A.LowIngredient = B.LowIngredient WHERE A.NDB_No IS NULL')
+
+# How many did we Ingredients did we match on
+print(ndbNullMatch)
+```
+
+We matched on 12 distinct ingredients. We now need to update our combinedRecipes table with those unique NDB_No's
+
+```{r}
+combinedRecipes <- sqldf('SELECT A.Amount, A.Measure, A.Ingredient, A.LowIngredient, IFNULL(B.NDB_No, A.NDB_No) AS NDB_No, A.Year, A.Recipe FROM combinedRecipes A LEFT JOIN ndbNullMatch B ON A.LowIngredient = B.LowIngredient')
+
+# Transform NDB_No back to integer
+combinedRecipes <- transform(combinedRecipes, NDB_No = as.numeric(NDB_No))
+
+# Our combinedRecipes table should have the same number of records as it did before - 1139
+summary(combinedRecipes)
+```
+
+This leaves us with 215 Ingredients with no matching NDB_No. Lets look at them ordered by the highest frequency.
+
+```{r}
+
+ndbMissing <-sqldf('SELECT LowIngredient, Cnt FROM (SELECT LowIngredient, Count(*) As Cnt FROM combinedRecipes WHERE NDB_No is null GROUP BY LowIngredient) A ORDER BY Cnt Desc')
+
+# Print out the Ingredients with missing NDB_No's
+print(ndbMissing$LowIngredient)
+
+```
+
+There are 147 distinct ingredients with missing NDB_No. The higest frequency is for 'celery, fresh, diced' is at a count of 7. 
+
+```{r}
+
+# Add column NDB_No to our data set
+ndbMissing$NDB_No <- NA
+```
+
+Lets use grep to try to find a match on celery
+
+```{r}
+#Lets look for something containing "celery"
+print(unique_ingredientsref('celery[a-z, ]'))
+```
+
+Our best option is 'celery, raw' with a value of 11143
+
+```{r}
+# Update ndbMissing
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'celery, fresh, diced', 3] <- 11143
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'celery, fresth,diced', 3] <- 11143
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'celery,fresh,diced', 3] <- 11143
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'celery stalk, fresh, medium, 7.5 to 8 inch', 3] <- 11143
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'celery stalk, fresh, medium, 7.5" to 8', 3] <- 11143
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'celery stalk, fresh, medium, 7.5" to 8"', 3] <- 11143
+```
+
+Our second highest frequency item, at 7,is 'water, generic' also. Lets try including beverages, water and tap in our search
+
+```{r}
+#Lets look for something containing "beverages and water and tap"
+print(unique_ingredientsref('beverages[a-z, ]*water[a-z, ]*tap'))
+```
+
+We have three options, with 14411 making the most sense
+
+```{r}
+# Update ndbMissing
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'water, generic', 3] <- 14411
+
+# There is identical ingredient without spaces so update that as well
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'water,generic', 3] <- 14411
+
+```
+
+Our third highest frequency item, at 5,  is sugar,white,granulated,granulated.
+
+```{r}
+#Lets look for something containing "sugar and white"
+print(unique_ingredientsref('sugar[a-z, ]*white[a-z, ]'))
+
+#No Luck. Lets look for something containing "sugar and granulated"
+print(unique_ingredientsref('sugar[a-z, ]*granulated'))
+```
+
+We have two options with 19335 making the best sense
+
+```{r}
+# Update ndbMissing
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'sugar,white,granulated,granulated', 3] <- 19335
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'sugar,  white, granulated, granulated', 3] <- 19335
+```
+
+Our fourth highest frequency item is 'gelatin, dry, unsweetened' and our fifth highest frequency item is 'gelatin,dry,unsweetened'
+
+```{r}
+#Lets look for something containing "gelatin" and "dry" and "unsweetened"
+print(unique_ingredientsref('gelatin[a-z, ]*dry[a-z, ]*unsweetened'))
+```
+
+There is one value, 19177. We will update our ingredients accordingly
+
+```{r}
+# Update ndbMissing
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'gelatin, dry, unsweetened', 3] <- 19177
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'gelatin,dry,unsweetened', 3] <- 19177
+```
+
+Some of the missing values I know from the mid term analysis. So instead of just repeating the above pattern I'm just going to update them accordingly
+
+```{r}
+# Update ndbMissing
+# Salted butter
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'butted, salted', 3] <- 1001
+
+
+#Enriched flour
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'flour, all pupose, self rising, enriched', 3] <- 20082
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'flour, all purpose , self rising , enriched', 3] <- 20082
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'flour, all purpose,self rising, enriched', 3] <- 20082
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'flour, allpurpose, self rising,enriched', 3] <- 20082
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'flour, allpurpose, selfrising, enriched', 3] <- 20082
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'flour, allpurpose, selfrising,enriched', 3] <- 20082
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'flour,all purpose,self rising,enriched', 3] <- 20082
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'flour, allpurpose,self rising, enriched', 3] <- 20082
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'wheat flour,white, all-purpose,self-rising,enriched', 3] <- 20082
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'flour,bread,white,enriched', 3] <- 20082
+
+# Oil, canola
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'oil ,canola', 3] <- 4582
+
+# These were looked up manually using pattern matching (ie via unique_ingredientsref). I'm just not including the lookup code here for document brevity
+
+# Eggs
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'egg,whole,raw,fresh', 3] <- 01123
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'egg white, raw, large', 3] <- 01124
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'egg white,raw,large', 3] <- 01124
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'egg yolk, raw, large', 3] <- 01125
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'egg york, raw, large', 3] <- 01125
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'eggyolk, raw, large', 3] <- 01125
+
+# Apples
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'apple, refesh, sliced', 3] <- 9003
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'apples, raw, with skin', 3] <- 9003
+
+# Gelatin
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'gelatin mix, lemon, jell-o', 3] <- 19173
+
+# Mayo
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'mayonnaise', 3] <- 04025
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'mayonnaise, regular', 3] <- 04025
+
+# Pineapple
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'pineapple, canned, crushed, in juice, drained', 3] <- 9354
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'pineapple,canned,crushed,in juice,drained', 3] <- 9354
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'pineapple, canned, crushed, in juice', 3] <- 9268
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'pineapple,canned,crushed,in juice', 3] <- 9268
+
+# Beef
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'beef, ground, raw, 10% fat', 3] <- 23562
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'beef, ground, raw, 20% fat', 3] <- 23572
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'beef,ground,raw,20%fat', 3] <- 23572
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'beef steak, bottom round, raw, 1/8 inch trim, urmis 1466', 3] <- 13874
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'beef steak, bottom round, raw, 1/8 trim , urmis 1466', 3] <- 13874
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'beefsteak, bottom round, raw, 1/8 trim , urmis 1466', 3] <- 13874
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'beef, chuck, stew meat, raw, choice, urmis 1100', 3] <- 23093
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'beef,chuck,stew meat,raw,choice,urmis1100', 3] <- 23093
+
+#Soup
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'stock, beef, prepared from reciepe', 3] <- 06170
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'stock, beef, prepared from recipe', 3] <- 06170
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'stock, chicken, prepared from recipe', 3] <- 06172
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'soup,tomato,canned,condensed', 3] <- 06159
+
+#Alcohol
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'sherry, cooking', 3] <- 43154
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'sherry,cooking', 3] <- 43154
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'wine, red', 3] <- 14084
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'beer', 3] <- 14003
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'brandy,90 proof', 3] <- 14551
+
+# Carrots
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'carrots, fresh, medium', 3] <- 11124
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'carrots, fresh, shredded', 3] <- 11124
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'carrots,fresh, chopped', 3] <- 11124
+
+# Rice
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'rice, white, cooked, long grain, unenriched', 3] <- 20045
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'rice, white, dry, long grain, enriched', 3] <- 20045
+
+# Onion
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'onion, yellow, fresh, medium, 2 1/2', 3] <- 11284
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'onion, yellow, fresh, medium, 2 1/2 inch', 3] <- 11284
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'onion, yellow, fresh,chopped', 3] <- 11284
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'onion, french dried, dry', 3] <- 6094
+
+# Milk
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'milk, whole,3.25%', 3] <- 1077
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'milk,whole,3.25%', 3] <- 1077
+
+# Lemon Juice
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'juice, lemeon, fresh', 3] <- 9152
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'juice, lemon, fresh', 3] <- 9152
+
+# Bell Peppers
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'bell pepper, green, fresh, chopped', 3] <- 11333
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'bell pepper, green, fresh, medium, 2 1/2', 3] <- 11333
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'bell-pepper, green, fresh,chopped', 3] <- 11333
+
+#Bread Crumbs
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'bread crumbs,plain,dry,grated', 3] <- 18079
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'bread,crumbs,dry,grated, plain', 3] <- 18079
+
+# Bacon Fat
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'fat, bacon, cooked, rendered', 3] <- 10864
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'fat,bacon,cooked,rendered', 3] <- 10864
+
+# Cooked Lobster
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'lobster meat, can or cooked', 3] <- 15148
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'lobster, cooked', 3] <- 15148
+
+# Powdered Sugar
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'sugar, powdered, unsifted', 3] <- 19336
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'sugar,brown,dark', 3] <- 19334
+
+# Tomatoes
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'tomatoes, fresh, year round average, chopped', 3] <- 11529
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'tomatos,whole,canned,with juice', 3] <- 11531
+
+# Vinegar
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'vinegar', 3] <- 2068
+ndbMissing[trimws(ndbMissing$LowIngredient) == 'vinegar,red wine', 3] <- 2068
+
+```
+
+We could look up every missing one but a small number of nulls is ok. Lets see how many nulls remain
+
+```{r}
+sqldf('SELECT Count(*) FROM ndbMissing WHERE NDB_No IS NULL')
+```
+
+We have 64 distinct ingredients, corresponding to 83 ingrediensts that still dont have a NDB_No. Thats less than 8% so I'm satisfied. Lets update our combinedRecipes with the data from ndbMissing
+
+```{r}
+combinedRecipes <- sqldf('SELECT A.Amount, A.Measure, A.Ingredient, IFNULL(B.NDB_No, A.NDB_No) AS NDB_No, A.Year, A.Recipe FROM combinedRecipes A LEFT JOIN ndbMissing B ON A.LowIngredient = B.LowIngredient')
+
+# Transform NDB_No back to integer
+combinedRecipes <- transform(combinedRecipes, NDB_No = as.numeric(NDB_No))
+
+summary(combinedRecipes)
+
+```
+
+We have a NDB_No max value of 43285. Thats still seems high.  Lets plot it 
+
+```{r}
+boxplot(combinedRecipes$NDB_No, 
+        horizontal = TRUE, 
+        col = "darksalmon",
+        main = "Box-Whisker Plot of NDB_No",
+        xlab = "NDB_No")
+```
+
+Looking up the value for 'EGGS' in the database I do see an entry for 'Eggs, scrambled, frozen mixture' with a value of 43285. Since I havent read the recipe, I'll assume this is correct
+
+At this point, if I have a NDB_No, I am going to update the Ingredient to match whats in the the table food_des. This will give me better results when I try to determine the most popular ingredients
+
+```{r}
+combinedRecipes <- sqldf('SELECT A.Amount, A.Measure, IFNULL(B.Long_Desc, A.Ingredient) as Ingredient, A.NDB_No, A.Year, A.Recipe FROM combinedRecipes A LEFT JOIN food_des B ON A.NDB_No = B.NDB_No')
+```
+
+
+At this point, we know we have some recipes that have one or more Ingredients without an assigned NDB_No. We have to decide what to do with these
+
+```{r}
+
+recipeMissIngredient <- sqldf('SELECT A.Recipe, B.Year, A.Ingredient_Cnt, B.Miss_Ingredient_Cnt, (B.Miss_Ingredient_Cnt/(A.Ingredient_Cnt * 1.0)) AS Missing_Percentage
+                              FROM
+                              	((SELECT Recipe, Year, Count(*) as Ingredient_Cnt 
+                              	FROM combinedRecipes 
+                              	GROUP BY Recipe, Year) A
+                              	INNER JOIN
+                              	(SELECT Recipe, Year, Count(*) as Miss_Ingredient_Cnt 
+                              	FROM combinedRecipes 
+                              	WHERE NDB_No IS NULL 
+                              	GROUP BY Recipe, Year) B
+                              	ON A.Recipe = B.Recipe
+                                AND A.Year = B.Year) C
+                              ORDER BY A.Recipe, B.Year DESC')
+
+# Show Recipes with missing Ingedients
+print(recipeMissIngredient)
+
+```
+
+Some of the Recipes we can work with if the missing_percentage isn't too high. For this analysis, I will discard all Recipes regardless of Year if a Recipe has a missing_percentage of over .25
+
+```{r}
+
+droppedRecipes<- sqldf('SELECT DISTINCT Recipe FROM recipeMissIngredient WHERE Missing_Percentage > .25')
+
+```
+
+The distinct list of Recipes being dropped is 15, so instead of 180 recipes for analysis we will have 150 to analyze
+
+Lets make our new analysis table. I will keep the combinedRecipes table for further analysis
+
+```{r}
+# Get a list that contains all the Recipes that we feel we have necessary data to analyze
+finalRecipes <- sqldf('SELECT A.* FROM combinedRecipes A 
+                       LEFT JOIN droppedRecipes B 
+                       ON A.Recipe = B.Recipe 
+                       WHERE B.Recipe IS NULL')
+#Test
+#print(lengths(finalRecipes))
+```
+
+# Convert the Amount column for each table to a Gram basis
+
+Now that we have cleaned up and have an assigned NDB_No for almost all Ingredients, we can cross over to the WEIGHT file.
+
+First, we need to load the weight file
+
+```{r}
+# Code from MidTermPrep file
+weight <- read.table("./data/SR-Leg_ASC/WEIGHT.txt",header=FALSE,sep="^",quote="~")
+names(weight) <- c("NDB_No","Seq","Amount","Msre_Desc","Gm_Wgt","Num_Data_Pts","Std_Dev")
+
+# Check a few records to see layout
+head(weight, n=3)
+```
+
+Second, there is no guarentee that the Measure values in the finalRecipes data frame are in the weight dataframe. Lets see if we need to update some data
+
+```{r}
+
+# We need to see what Measure values dont exist in weight dataframe
+# Option 1 - print(subset(finalRecipes, !finalRecipes$Measure %in% $Msre_Desc))
+# Option 2 - this gives us a nice distinct list
+
+sqldf('SELECT DISTINCT Measure 
+       FROM finalRecipes A
+       LEFT JOIN weight B
+       ON A.Measure = B.Msre_Desc
+       WHERE B.Msre_Desc IS NULL')
+```
+
+
+Immediately, noticable is it seems that some of the Measure values have addition white space. Lets remove that and rerun our analysis
+
+```{r}
+# Trim all whitespace from the column Measure in the table finalRecipes
+finalRecipes <- sqldf(c('UPDATE finalRecipes SET Measure = TRIM(Measure)', 'SELECT * FROM main.finalRecipes'))
+
+# We need to see what Measure values dont exist in weight dataframe
+sqldf('SELECT DISTINCT Measure 
+       FROM finalRecipes A
+       LEFT JOIN weight B
+       ON A.Measure = B.Msre_Desc
+       WHERE B.Msre_Desc IS NULL')
+
+#Test
+#print(lengths(finalRecipes))
+```
+
+Now we are just left with 12 values of Measure. We can manually update the obvious ones
+
+```{r}
+# Get distinct list of Msre_Desc to compare
+#sqldf('SELECT DISTINCT Msre_Desc FROM weight ORDER BY Msre_Desc')
+
+# Update bad Measure values
+finalRecipes[tolower(finalRecipes$Measure) %in% c('tbs', 'tbsp'), 2] <- 'tbsp'
+finalRecipes[finalRecipes$Measure == 'ea', 2] <- 'each'
+finalRecipes[finalRecipes$Measure == 'qt', 2] <- 'quart'
+finalRecipes[finalRecipes$Measure == 'pnt', 2] <- 'pint'
+finalRecipes[finalRecipes$Measure %in% c('cups', 'cup, fluid'), 2] <- 'cup'
+finalRecipes[finalRecipes$Measure == 'pce', 2] <- 'piece'
+finalRecipes[finalRecipes$Measure == 'thick slc', 2] <- 'thick slice'
+finalRecipes[finalRecipes$Measure %in% c('Irg', 'lrg'), 2] <- 'large'
+
+#Test
+#print(lengths(finalRecipes))
+```
+
+This still leaves us two unmatched but we can try pattern matching later
+
+
+Now that we have cleaned the Measure column, we can cross over to the WEIGHT file as a test. Lets take a quick look at direct matches
+
+```{r}
+head(merge(finalRecipes, weight, by.x=c("NDB_No", "Measure"), by.y=c("NDB_No", "Msre_Desc")), n=3)
+```
+
+Before we start assigning values we need to know what we need to capture. The weight table has three fields that we are interest in; Amount, Msre_Desc and Gm_Wgt. The Aimount field indicates a multiplier that will need to be done to the Amount column in finalRecipes
+
+Thoughts:
+
+Add Amount (Both AmtMod and Amt_Wgt), MeasureMod, Gm_Wgt and Match_Wgt to the finalRecipes data frame.  We would do the following.I prefer keeping original Amount and Measure instead of overwriting
+
+1) Try a direct match. If match update fields and set Matched to 'Y'
+2) For those that arent matched yet
+a) if tsp convert to tbsp and try matching 
+b) if tbsp convert to cup and try matching 
+c) Look at remainder as needed - may need pattern matching or reverse conversion
+
+```{r}
+# Copy over the Amount and Measure columns so we can leave the originals intact
+finalRecipes$AmtMod <- finalRecipes$Amount
+finalRecipes$MeasureMod <- finalRecipes$Measure
+
+# Add new columns representing weight data to data set finalRecipes
+finalRecipes$Amt_Wgt <- NA
+finalRecipes$Gm_Wgt <- NA
+finalRecipes$Match_Wgt <- NA
+
+# Transform these columns to correct class
+finalRecipes <- transform(finalRecipes, Amt_Wgt = as.double(Amt_Wgt), Gm_Wgt = as.double(Gm_Wgt), Match_Wgt = as.character(Match_Wgt))
+
+#Test
+#summary(finalRecipes)
+```
+
+### Helper Functions
+
+ Here is a helper function to cut down the code for the upcoming matchings
+```{r}
+# If NDB_No and MeasureMod match NDB_No and Msre_Desc assign values in the columns Amt_Wgt, Gm_Wgt and Match_Wgt
+ updateFinalRecipes <- function(){
+   data <- sqldf(c('UPDATE finalRecipes
+                        SET Amt_Wgt = (SELECT Amount FROM weight
+                                       WHERE finalRecipes.NDB_No = weight.NDB_No
+                                       AND finalRecipes.MeasureMod = weight.Msre_Desc),
+                             Gm_Wgt = (SELECT Gm_Wgt FROM weight
+                                       WHERE finalRecipes.NDB_No = weight.NDB_No
+                                       AND finalRecipes.MeasureMod = weight.Msre_Desc),
+                            Match_Wgt = \'Y\'
+                        WHERE EXISTS (SELECT 1 FROM weight
+                                      WHERE finalRecipes.NDB_No = weight.NDB_No
+                                     AND finalRecipes.MeasureMod = weight.Msre_Desc)'
+                       , 'SELECT * FROM main.finalRecipes'))
+
+  return(data)
+ }
+
+# Another helper function
+# If NDB_No and Measure match NDB_No and Measure in PatternMatch assign values in the columns Amt_Wgt, Gm_Wgt and Match_Wgt
+ updateFinalRecipesPattern <- function(){
+   
+   data <- sqldf(c('UPDATE finalRecipes
+                        SET AmtMod = (SELECT Amount FROM PatternMatch
+                                       WHERE finalRecipes.NDB_No = PatternMatch.NDB_No
+                                       AND finalRecipes.Measure = PatternMatch.Measure),
+                        MeasureMod = (SELECT Msre_Desc FROM PatternMatch
+                                       WHERE finalRecipes.NDB_No = PatternMatch.NDB_No
+                                       AND finalRecipes.Measure = PatternMatch.Measure),
+                            Amt_Wgt = (SELECT Amt_Wgt FROM PatternMatch
+                                       WHERE finalRecipes.NDB_No = PatternMatch.NDB_No
+                                       AND finalRecipes.Measure = PatternMatch.Measure),
+                             Gm_Wgt = (SELECT Gm_Wgt FROM PatternMatch
+                                       WHERE finalRecipes.NDB_No = PatternMatch.NDB_No
+                                       AND finalRecipes.Measure  = PatternMatch.Measure),
+                            Match_Wgt = \'Y\'
+                    WHERE EXISTS (SELECT 1 FROM PatternMatch
+                                      WHERE finalRecipes.NDB_No = PatternMatch.NDB_No
+                                     AND finalRecipes.Measure = PatternMatch.Measure)'
+                       , 'SELECT * FROM main.finalRecipes'))
+  return(data)
+ }
+```
+
+First lets do a direct match from finalRecipes to weight and update our columns as needed. 
+
+```{r}
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipes()
+
+#Testing
+# sqldf('SELECT count(*) FROM finalRecipes WHERE Match_Wgt is not null')
+# print(lengths(finalRecipes))
+# sqldf('SELECT count(*) FROM finalRecipes WHERE Gm_Wgt IS NOT NULL' )
+```
+ 
+ That populated 566 out of the 946 records in the table finalRecipes
+ 
+ Lets update tsp to tbsp and tbsp to tsp
+ 
+```{r}
+# 3 Teaspoons equal 1 Tablespoon
+finalRecipes <- sqldf(c('UPDATE finalRecipes SET AmtMod = (Amount * .3333)  , MeasureMod = \'tbsp\'
+                         WHERE (Match_Wgt IS NULL) AND Measure = \'tsp\'', 'SELECT * FROM main.finalRecipes'))
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipes()
+
+# 1 Tablespoon equals 3 Teaspoons
+finalRecipes <- sqldf(c('UPDATE finalRecipes SET AmtMod = (Amount * 3)  , MeasureMod = \'tsp\'
+                         WHERE (Match_Wgt IS NULL) AND Measure = \'tbsp\'', 'SELECT * FROM main.finalRecipes'))
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipes()
+
+#Testing
+ # sqldf('SELECT count(*) FROM finalRecipes WHERE Match_Wgt is not null')
+ # print(lengths(finalRecipes))
+ # sqldf('SELECT count(*) FROM finalRecipes WHERE Gm_Wgt IS NOT NULL' )
+```
+
+That change didnt improve our count much - up to 588
+
+Lets update tsp to cup and tbsp to cup
+
+```{r}
+# 48 Teaspoons equal 1 Cup
+finalRecipes <- sqldf(c('UPDATE finalRecipes SET AmtMod = (Amount * .020083)  , MeasureMod = \'cup\'
+                         WHERE (Match_Wgt IS NULL) AND Measure = \'tsp\'', 'SELECT * FROM main.finalRecipes'))
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipes()
+
+# 16 Tablespoons equal 1 cup
+finalRecipes <- sqldf(c('UPDATE finalRecipes SET AmtMod = (Amount * .0625)  , MeasureMod = \'cup\'
+                         WHERE (Match_Wgt IS NULL) AND Measure = \'tbsp\'', 'SELECT * FROM main.finalRecipes'))
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipes()
+
+#Testing
+# sqldf('SELECT count(*) FROM finalRecipes WHERE Match_Wgt is not null')
+# print(lengths(finalRecipes))
+# sqldf('SELECT count(*) FROM finalRecipes WHERE Gm_Wgt IS NOT NULL' )
+```
+ 
+Now we are up to 647 matches. Lets try ounces to cup and cup to ounces and ounces to tbsp tbsp to ounce
+ 
+```{r}
+# 8 ounces equal 1 Cup
+finalRecipes <- sqldf(c('UPDATE finalRecipes SET AmtMod = (Amount * .125)  , MeasureMod = \'cup\'
+                         WHERE (Match_Wgt IS NULL) AND Measure = \'oz\'', 'SELECT * FROM main.finalRecipes'))
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipes()
+
+# 1 Cup equals 8 ounces
+finalRecipes <- sqldf(c('UPDATE finalRecipes SET AmtMod = (Amount * 8)  , MeasureMod = \'oz\'
+                         WHERE (Match_Wgt IS NULL) AND Measure = \'cup\'', 'SELECT * FROM main.finalRecipes'))
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipes()
+
+# 1 Cup equals 8 fluid ounces
+finalRecipes <- sqldf(c('UPDATE finalRecipes SET AmtMod = (Amount * 8)  , MeasureMod = \'fl oz\'
+                         WHERE (Match_Wgt IS NULL) AND Measure = \'cup\'', 'SELECT * FROM main.finalRecipes'))
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipes()
+
+# 1 ounce equals 2 tablespoons
+finalRecipes <- sqldf(c('UPDATE finalRecipes SET AmtMod = (Amount * 2)  , MeasureMod = \'tbsp\'
+                         WHERE (Match_Wgt IS NULL) AND Measure = \'oz\'', 'SELECT * FROM main.finalRecipes'))
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipes()
+
+# 1 tablespoon equals 1/2 ounce
+finalRecipes <- sqldf(c('UPDATE finalRecipes SET AmtMod = (Amount * .5)  , MeasureMod = \'oz\'
+                         WHERE (Match_Wgt IS NULL) AND Measure = \'tbsp\'', 'SELECT * FROM main.finalRecipes'))
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipes()
+
+# 1 tablespoon equals 1/2 fluid ounce
+finalRecipes <- sqldf(c('UPDATE finalRecipes SET AmtMod = (Amount * .5)  , MeasureMod = \'fl oz\'
+                         WHERE (Match_Wgt IS NULL) AND Measure = \'tbsp\'', 'SELECT * FROM main.finalRecipes'))
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipes()
+
+#Testing
+# sqldf('SELECT count(*) FROM finalRecipes WHERE Match_Wgt is not null')
+# print(lengths(finalRecipes))
+# sqldf('SELECT count(*) FROM finalRecipes WHERE Gm_Wgt IS NOT NULL' )
+```
+ 
+ And some lb conversions
+ 
+```{r}
+# 1 lb equals 16 ounces
+finalRecipes <- sqldf(c('UPDATE finalRecipes SET AmtMod = (Amount * .0625)  , MeasureMod = \'oz\'
+                         WHERE (Match_Wgt IS NULL) AND Measure = \'lb\'', 'SELECT * FROM main.finalRecipes'))
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipes()
+
+# 1 lb equals 2 cups
+finalRecipes <- sqldf(c('UPDATE finalRecipes SET AmtMod = (Amount * .5)  , MeasureMod = \'cup\'
+                         WHERE (Match_Wgt IS NULL) AND Measure = \'lb\'', 'SELECT * FROM main.finalRecipes'))
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipes()
+
+# 1 lb equals 32 tablspoons
+finalRecipes <- sqldf(c('UPDATE finalRecipes SET AmtMod = (Amount * .03125)  , MeasureMod = \'tbsp\'
+                         WHERE (Match_Wgt IS NULL) AND Measure = \'lb\'', 'SELECT * FROM main.finalRecipes'))
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipes()
+
+#Testing
+# sqldf('SELECT count(*) FROM finalRecipes WHERE Match_Wgt is not null')
+# print(lengths(finalRecipes))
+# sqldf('SELECT count(*) FROM finalRecipes WHERE Gm_Wgt IS NOT NULL' )
+```
+ 
+ Our final tally - 736 out of 946
+ Its time to go the partial matching route. Looking at the unmatched data, cup seems to be our biggest win.
+ 
+```{r}
+
+# Create a table that has all records where we currently dont have a match and Measure is cup. We can use the LIKE statement to pattern recognize cup. 
+PatternMatch<- sqldf('SELECT DISTINCT A.NDB_No, A.Measure, B.Msre_Desc, B.Amount as Amt_Wgt, B.Gm_Wgt 
+                     FROM finalRecipes A INNER JOIN weight B 
+                     ON A.NDB_No = B.NDB_No
+                     WHERE A.Match_Wgt is null 
+                     AND A.Measure = \'cup\'
+                     AND B.Msre_Desc LIKE \'%cup%\'
+                     ORDER BY A.NDB_No, B.Msre_Desc')
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipesPattern()
+
+#Testing
+# sqldf('SELECT count(*) FROM finalRecipes WHERE Match_Wgt is not null')
+# print(lengths(finalRecipes))
+# sqldf('SELECT count(*) FROM finalRecipes WHERE Gm_Wgt IS NOT NULL' )
+```
+
+ Now we are matched on 803 records. Lets do a few more
+ 
+```{r}
+# Pattern Match for slice
+PatternMatch<- sqldf('SELECT DISTINCT A.NDB_No, A.Measure, B.Msre_Desc, B.Amount as Amt_Wgt, B.Gm_Wgt 
+                     FROM finalRecipes A INNER JOIN weight B 
+                     ON A.NDB_No = B.NDB_No
+                     WHERE A.Match_Wgt is null 
+                     AND A.Measure LIKE \'%slice%\'
+                     AND B.Msre_Desc LIKE \'%slice%\'
+                     ORDER BY A.NDB_No, B.Msre_Desc')
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipesPattern()
+
+# Pattern Match for tsp
+PatternMatch<- sqldf('SELECT DISTINCT A.NDB_No, A.Measure, B.Msre_Desc, B.Amount as Amt_Wgt, B.Gm_Wgt 
+                     FROM finalRecipes A INNER JOIN weight B 
+                     ON A.NDB_No = B.NDB_No
+                     WHERE A.Match_Wgt is null 
+                     AND A.Measure LIKE \'%tsp%\'
+                     AND B.Msre_Desc LIKE \'%tsp%\'
+                     ORDER BY A.NDB_No, B.Msre_Desc')
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipesPattern()
+
+# Pattern Match for tbsp
+PatternMatch<- sqldf('SELECT DISTINCT A.NDB_No, A.Measure, B.Msre_Desc, B.Amount as Amt_Wgt, B.Gm_Wgt 
+                     FROM finalRecipes A INNER JOIN weight B 
+                     ON A.NDB_No = B.NDB_No
+                     WHERE A.Match_Wgt is null 
+                     AND A.Measure LIKE \'%tbsp%\'
+                     AND B.Msre_Desc LIKE \'%tbsp%\'
+                     ORDER BY A.NDB_No, B.Msre_Desc')
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipesPattern()
+
+# Pattern Match for ounces
+PatternMatch<- sqldf('SELECT DISTINCT A.NDB_No, A.Measure, B.Msre_Desc, B.Amount as Amt_Wgt, B.Gm_Wgt 
+                     FROM finalRecipes A INNER JOIN weight B 
+                     ON A.NDB_No = B.NDB_No
+                     WHERE A.Match_Wgt is null 
+                     AND A.Measure LIKE \'%oz%\'
+                     AND B.Msre_Desc LIKE \'%oz%\'
+                     ORDER BY A.NDB_No, B.Msre_Desc')
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipesPattern()
+
+# Pattern Match for each
+PatternMatch<- sqldf('SELECT DISTINCT A.NDB_No, A.Measure, B.Msre_Desc, B.Amount as Amt_Wgt, B.Gm_Wgt 
+                     FROM finalRecipes A INNER JOIN weight B 
+                     ON A.NDB_No = B.NDB_No
+                     WHERE A.Match_Wgt is null 
+                     AND A.Measure LIKE \'%each%\'
+                     AND B.Msre_Desc LIKE \'%each%\'
+                     ORDER BY A.NDB_No, B.Msre_Desc')
+
+# Return the updated table with match if possible
+finalRecipes <- updateFinalRecipesPattern()
+
+
+#Testing
+# sqldf('SELECT count(*) FROM finalRecipes WHERE Match_Wgt is not null')
+# print(lengths(finalRecipes))
+# sqldf('SELECT count(*) FROM finalRecipes WHERE Gm_Wgt IS NOT NULL' )
+```
+
+This gives us a grand tally of 823 out of 946. There are a few more that could be matched but that would require more complex formulas ie quart to 10 oz
+
+### Calculate total Gram weight for each ingredient
+
+We can now calculate the gram weight for each ingredient. All we need to do is to divide AmtMod by the Amt_Wgt then multiple this by the Gm_Wgt
+
+For example if we had 4 teaspoons of an ingredient which in the weight table has an Amout of 6 teaspoons and gram weight of 50g - > (4/6)* 50  or in this case 33.3g
+
+Example 2,  we had 2 cups but the weight table shows 1/2 40 gram that becomes (2/.5) *40 which is 160
+
+```{r}
+# Create new column based on calculation
+finalRecipes$Ttl_Gm_Wgt <- with(finalRecipes, ((AmtMod/Amt_Wgt)*Gm_Wgt))
+
+# Print a few to verify the calculation is correct
+head(finalRecipes, n=3)
+
+#Testing
+# sqldf('SELECT count(*) FROM finalRecipes WHERE Ttl_Gm_Wgt is not null')
+# print(lengths(finalRecipes))
+```
+# Compare methods of calculating calories.
+## Compute total calories per recipe
+
+We need to get some data from the food_des table, specifically the columns "Pro_Factor","Fat_Factor","CHO_Factor"
+
+Lets add them to the finalRecipes table
+```{r}
+
+# Get index for column names to use in assignments below
+#print(colnames(food_des))
+
+# Add new columns representing weight data to data set finalRecipes
+finalRecipes$Pro_Factor <- food_des[match(finalRecipes$NDB_No, food_des$NDB_No), 12]
+finalRecipes$Fat_Factor <- food_des[match(finalRecipes$NDB_No, food_des$NDB_No), 13]
+finalRecipes$CHO_Factor <- food_des[match(finalRecipes$NDB_No, food_des$NDB_No), 14]
+
+#Tests
+sqldf('SELECT Pro_Factor, Fat_Factor, CHO_Factor  FROM food_des WHERE NDB_No = 1001')
+sqldf('SELECT DISTINCT Pro_Factor, Fat_Factor, CHO_Factor FROM finalRecipes WHERE NDB_No = 1001')
+
+# These test show the not every record in food_des has an assigned factor
+# sqldf('SELECT DISTINCT Pro_Factor FROM food_des WHERE NDB_No IN (SELECT DISTINCT NDB_No FROM finalRecipes WHERE Pro_Factor IS NULL)')
+# sqldf('SELECT DISTINCT NDB_No FROM finalRecipes WHERE Pro_Factor IS NULL')
+# sqldf('SELECT * FROM food_des WHERE NDB_No = 19908')
+#print(lengths(finalRecipes))
+```
+
+### Calculate total Gram weight(pro, fat, cho) for each ingredient
+
+We also need to get data from the NUT_DATA file so we need to load that file
+
+```{r}
+#Load NUT_DATA File
+if(!file.exists("Nut_Dat.Rda")) {
+nut_data <- read.table("./data/SR-Leg_ASC/NUT_DATA.txt",header=FALSE,sep="^",quote="~")
+ names(nut_data) <- c("NDB_No","Nutr_No","Nutr_Val","Num_Data_Pts", "Std_Error", "Src_Cd", "Deriv_cd", "Ref_NDB_No", "Add_Nutr_Mark", "Num_Studies", "Min", "Max", "DF", "Low_EB", "Up_EB", "Stat_cmt", "AddMod_Date")
+ save(nut_data,file="Nut_Dat.Rda")
+} else {
+  load(file="Nut_Dat.Rda")
+}
+
+# Check a few records to see layout
+head(nut_data, n=3)
+```
+
+Now there is a field called Nutr_Val in the nut_data file that we want to capture for protein, total lipid (fat) and carbohydrates. The value is determined by the Nutr_No field
+
+If Nutr_No == 203 then Nutr_Val is refering to Protein
+If Nutr_No == 204 then Nutr_Val is refering to Fats
+If Nutr_No == 205 then Nutr_Val is refering to Carbs
+
+```{r}
+# Add new columns representing weight data to data set finalRecipes
+
+# First lets create some smaller data sets to make our lives easier
+pnut_data <- nut_data[which(nut_data$Nutr_No == 203), c(1, 3)]
+fnut_data <- nut_data[which(nut_data$Nutr_No == 204), c(1, 3)]
+cnut_data <- nut_data[which(nut_data$Nutr_No == 205), c(1, 3)]
+
+# Now populate the new columns
+finalRecipes$Pro_Nutr_Val <- pnut_data[match(finalRecipes$NDB_No, pnut_data$NDB_No), 2]
+finalRecipes$Fat_Nutr_Val <- fnut_data[match(finalRecipes$NDB_No, fnut_data$NDB_No), 2]
+finalRecipes$CHO_Nutr_Val <- cnut_data[match(finalRecipes$NDB_No, cnut_data$NDB_No), 2]
+
+#Tests
+#summary(finalRecipes)
+
+# should equal               0.85        81.11         0.06
+# sqldf('SELECT DISTINCT Pro_Nutr_Val, Fat_Nutr_Val, CHO_Nutr_Val FROM finalRecipes WHERE NDB_No = 1001')
+
+# should equal tbsp -> 14.2, cup -> 227
+# sqldf('SELECT DISTINCT MeasureMod, gm_Wgt  FROM finalRecipes WHERE NDB_No = 1001')
+
+#sqldf('SELECT DISTINCT MeasureMod, gm_Wgt  FROM finalRecipes WHERE Pro_Nutr_Val is NULL')
+
+```
+
+Now that we have our Nutr_Val factors we can calculate the grams of protein, grams of fat and grams of carbs
+
+The numbers that we obtaining above are for 100 grams.  We need to divide by 100 to get it by grams and then multiple by the Ttl_Gm_Wgt
+
+
+Since we need to use this value in our calculation for calories, lets add these fields to our finalRecipes table
+
+```{r}
+# Add new columns representing total grams(protein, fat, cho) data to data set finalRecipes
+finalRecipes$Pro_Ttl_Gm_Wgt <- (finalRecipes$Pro_Nutr_Val * finalRecipes$Ttl_Gm_Wgt)/100
+finalRecipes$Fat_Ttl_Gm_Wgt <- (finalRecipes$Fat_Nutr_Val * finalRecipes$Ttl_Gm_Wgt)/100
+finalRecipes$CHO_Ttl_Gm_Wgt <- (finalRecipes$CHO_Nutr_Val * finalRecipes$Ttl_Gm_Wgt)/100
+
+#Test
+#                                                 14.19858  0.1206879       11.51647        0.008519148
+# sqldf('SELECT DISTINCT Amount, Measure, AmtMod, Ttl_Gm_Wgt, Pro_Ttl_Gm_Wgt, Fat_Ttl_Gm_Wgt, CHO_Ttl_Gm_Wgt FROM finalRecipes WHERE NDB_No = 1001 AND MeasureMod = \'tbsp\' AND Measure = \'tsp\' AND Amount = 3')
+
+```
+
+### Calculate total calories for each ingredient
+
+Now that we have calculated the grams we can convert these to calories.
+
+First lets start using the 4-4-9 factors.
+
+For example protein and carb and fat calories would simply be:
+Pro_Ttl_Gm_Wgt * 4
+CHO_Ttl_Gm_Wgt * 4
+Fat_Ttl_Gm_Wgt * 9
+
+As before, we will add some new columns, along with a Ttl_Calories_449 column for use in later analysis
+
+```{r}
+# Add new columns representing total calories(protein, fat, cho) data to data set finalRecipes
+finalRecipes$Pro_Ttl_Calories_449 <- finalRecipes$Pro_Ttl_Gm_Wgt * 4
+finalRecipes$Fat_Ttl_Calories_449 <- finalRecipes$Fat_Ttl_Gm_Wgt * 9
+finalRecipes$CHO_Ttl_Calories_449 <- finalRecipes$CHO_Ttl_Gm_Wgt * 4
+
+# Add new column Ttl_Calories_449 which is just the sum of the above columns
+finalRecipes$Ttl_Calories_449 <- finalRecipes$Pro_Ttl_Calories_449 + finalRecipes$Fat_Ttl_Calories_449 + finalRecipes$CHO_Ttl_Calories_449
+
+#Test - Ttl_Calories_449 should be approx 104 for butter -->
+#sqldf('SELECT DISTINCT Ttl_Gm_Wgt, Pro_Ttl_Gm_Wgt, Pro_Ttl_Calories_449, Fat_Ttl_Gm_Wgt, Fat_Ttl_Calories_449, CHO_Ttl_Gm_Wgt, CHO_Ttl_Calories_449, Ttl_Calories_449 FROM finalRecipes WHERE NDB_No = 1001 AND MeasureMod = \'tbsp\' AND Measure = \'tsp\' AND Amount = 3') -->
+```
+
+Next lets calculate using the Atwater factor.
+Our previous calculations become:
+Pro_Ttl_Gm_Wgt * Pro_Factor
+CHO_Ttl_Gm_Wgt * Fat_Factor
+Fat_Ttl_Gm_Wgt * CHO_Factor
+
+As before, we will add some new columns, along with a Ttl_Calories_Atwater column for use in later analysis
+
+```{r}
+# Add new columns representing total calories(protein, fat, cho) data to data set finalRecipes
+finalRecipes$Pro_Ttl_Calories_Atwater <- (finalRecipes$Pro_Ttl_Gm_Wgt * finalRecipes$Pro_Factor )
+finalRecipes$Fat_Ttl_Calories_Atwater <- (finalRecipes$Fat_Ttl_Gm_Wgt * finalRecipes$Fat_Factor )
+finalRecipes$CHO_Ttl_Calories_Atwater <- (finalRecipes$CHO_Ttl_Gm_Wgt * finalRecipes$CHO_Factor )
+
+# Add new column Ttl_Calories_Atwater which is just the sum of the above columns
+finalRecipes$Ttl_Calories_Atwater <- finalRecipes$Pro_Ttl_Calories_Atwater + finalRecipes$Fat_Ttl_Calories_Atwater + finalRecipes$CHO_Ttl_Calories_Atwater
+
+#Test - Ttl_Calories_449 should be approx 104 and  Ttl_Calories_Atwater 102 for butter
+#sqldf('SELECT DISTINCT Pro_Ttl_Calories_449, Pro_Ttl_Calories_Atwater, Fat_Ttl_Calories_449, Fat_Ttl_Calories_Atwater, CHO_Ttl_Calories_449, CHO_Ttl_Calories_Atwater, Ttl_Calories_449, Ttl_Calories_Atwater FROM finalRecipes WHERE NDB_No = 1001 AND MeasureMod = \'tbsp\' AND Measure = \'tsp\' AND Amount = 3')
+```
+
+### Analyze Ttl_Calories_449 vs Ttl_Calories_Atwater
+
+Currently, we have a lot of fields in our table finalRecipes. Most of these were just calculations to get us to caloric comparison. As such, I am creating a new table countaining Recipe, Year, Ingredient, Ttl_Calories_449 and Ttl_Calories_Atwater columns only. This will make analyzing the data easier
+
+```{r}
+# Create new table containing total caloric infor for analysis
+caloriesRecipe <- finalRecipes[,c("Recipe", "Year", "Ingredient", "Ttl_Calories_449", "Ttl_Calories_Atwater")]
+
+# Transform these columns to correct class
+caloriesRecipe <- transform(caloriesRecipe, Year = as.integer(Year))
+
+#Get some details about the table
+summary(caloriesRecipe)
+
+#Test
+#sqldf('SELECT count(*) FROM finalRecipes WHERE Ttl_Calories_449 IS NOT NULL AND Ttl_Calories_Atwater IS NULL')
+```
+
+
+Lets do some analysis through graphing. First check our reasonableness of Ttl_Calories_449 and Ttl_Calories_Atwater vi histograms and boxplots
+
+```{r}
+hist(caloriesRecipe$Ttl_Calories_449,
+     col = "darksalmon",
+     main = "Histogram of Calories per Ingredient: 449 Calculations",
+     xlab = "Calories per Ingredient")
+
+hist(caloriesRecipe$Ttl_Calories_Atwater,
+     col = "orange",
+     main = "Histogram of Calories per Ingredient: Atwater Calculations",
+     xlab = "Calories per Ingredient")
+```
+
+The histograms have very similar shapes, though our frequency is higher in 449 calculations do to the previous issue discoverd of the food_des not always have factors
+
+```{r}
+boxplot(caloriesRecipe$Ttl_Calories_449,
+     col = "darksalmon",
+     main = "Box plot of Calories per Ingredient: 449 Calculations",
+     xlab = "Calories per Ingredient")
+
+boxplot(caloriesRecipe$Ttl_Calories_Atwater,
+     col = "orange",
+     main = "Box plot of Calories per Ingredient: Atwater Calculations",
+     xlab = "Calories per Ingredient")
+```
+
+Once again, the boxplots appear to be similar, which is as I expected.  Time for a scatterplot comparing the two variables
+```{r}
+# Version 1
+ggplot(caloriesRecipe, aes(x=Ttl_Calories_449, y=Ttl_Calories_Atwater)) + geom_point()
+
+#Version 2
+scatter.smooth(x=caloriesRecipe$Ttl_Calories_449, y=caloriesRecipe$Ttl_Calories_Atwater, main="Ttl_Calories_Atwater ~ Ttl_Calories_449")
+```
+
+As we can see, for ingredients with lower grams, there is virtually no difference between the two data point. The 449 process starts to overstate the calories when we are dealing with higher caloric calculations.
+
+Lets see if we get the same results when looking at CaloriesPerRecipe. We will break these up into two sets by year
+
+Note; I did not remove nulls from the data set. For individual recipes the missing values werent that bad. However,when summing up to get a value by Recipe this produced dramatically different values. As such, I've revisited this section to remove nulls
+```{r}
+# Create a table containing aggregate columns for sum where condition is Year = 1936
+CaloriesPerRecipe1936 <- sqldf('SELECT Recipe, Year, sum(Ttl_Calories_449) as RecipeCalories_449, sum(Ttl_Calories_Atwater) as RecipeCalories_Atwater FROM caloriesRecipe WHERE Year = 1936 AND Ttl_Calories_449 IS NOT NULL AND Ttl_Calories_Atwater IS NOT NULL GROUP BY Recipe, Year')
+
+# Transform these columns to correct class
+CaloriesPerRecipe1936 <- transform(CaloriesPerRecipe1936,RecipeCalories_449 = as.double(RecipeCalories_449), RecipeCalories_Atwater = as.double(RecipeCalories_Atwater))
+
+
+# Create a table containing aggregate columns for sum where condition is Year = 2006
+CaloriesPerRecipe2006 <- sqldf('SELECT Recipe, Year, sum(Ttl_Calories_449) as RecipeCalories_449, sum(Ttl_Calories_Atwater) as RecipeCalories_Atwater FROM caloriesRecipe WHERE Year = 2006 AND Ttl_Calories_449 IS NOT NULL AND Ttl_Calories_Atwater IS NOT NULL GROUP BY Recipe, Year')
+
+# Transform these columns to correct class
+CaloriesPerRecipe2006 <- transform(CaloriesPerRecipe1936,RecipeCalories_449 = as.double(RecipeCalories_449), RecipeCalories_Atwater = as.double(RecipeCalories_Atwater))
+
+```
+
+Repeating above analysis on the two new data sets
+
+```{r}
+
+# 1936
+hist(CaloriesPerRecipe1936$RecipeCalories_449,
+     col = "darksalmon",
+     main = "Histogram of Calories per Recipe - 1936: 449 Calculations",
+     xlab = "Calories per Recipe")
+
+hist(CaloriesPerRecipe1936$RecipeCalories_Atwater,
+     col = "orange",
+     main = "Histogram of Calories per Ingredient - 1936: Atwater Calculations",
+     xlab = "Calories per Recipe",
+     ylim=c(0, 20))
+
+
+# 2006
+hist(CaloriesPerRecipe2006$RecipeCalories_449,
+     col = "red",
+     main = "Histogram of Calories per Recipe - 2006: 449 Calculations",
+     xlab = "Calories per Recipe")
+
+hist(CaloriesPerRecipe2006$RecipeCalories_Atwater,
+     col = "blue",
+     main = "Histogram of Calories per Ingredient - 2006: Atwater Calculations",
+     xlab = "Calories per Recipe",
+     ylim=c(0, 20))
+
+
+
+#1936
+boxplot(CaloriesPerRecipe1936$RecipeCalories_449,
+      col = "red",
+      main = "Box plot of Calories per Recipe - 1936: 449 Calculations",
+      xlab = "Calories per Recipe",
+      ylim=c(0, 4999))
+
+boxplot(CaloriesPerRecipe1936$RecipeCalories_Atwater,
+     col = "blue",
+     main = "Box plot of Calories per Recipe - 1936: Atwater Calculations",
+     xlab = "Calories per Recipe",
+     ylim=c(0, 4999))
+
+
+#2006
+boxplot(CaloriesPerRecipe2006$RecipeCalories_449,
+      col = "red",
+      main = "Box plot of Calories per Recipe - 2006: 449 Calculations",
+      xlab = "Calories per Recipe",
+      ylim=c(0, 4999))
+
+boxplot(CaloriesPerRecipe2006$RecipeCalories_Atwater,
+     col = "blue",
+    main = "Box plot of Calories per Recipe - 2006: Atwater Calculations",
+     xlab = "Calories per Recipe",
+     ylim=c(0, 4999))
+
+
+#1936
+scatter.smooth(x=CaloriesPerRecipe1936$RecipeCalories_449, y=CaloriesPerRecipe2006$RecipeCalories_Atwater, main="RecipeCalories_Atwater ~ RecipeCalories_449")
+
+#2006
+scatter.smooth(x=CaloriesPerRecipe2006$RecipeCalories_449, y=CaloriesPerRecipe2006$RecipeCalories_Atwater, main="RecipeCalories_Atwater ~ RecipeCalories_449")
+
+
+```
+
+
+These graphs look significantly better the second time around. Once again, both the histogram and box plot show that the data is distributed very closely. There does appear to be a slightly higher frequency in the 500 to 1000 range for the 2006 data. Additionally, both the 1936 and 2006 data have a slightly higher frequency in the 2500 to 3000 range. You can see that on the scatterplot. The points follow the line pretty closely and then start deviating from it the higher you go.
+
+## Read the Recipes.csv, append rows for all recipes, then write the table back to Recipes.csv. 
+
+First, we need to read the Recipe.csv file in
+
+```{r}
+# Create a variable to store filename. Thus if file name changes we only have one place to change. This promotes code reuse
+FileName <- "Recipes.csv"
+
+# Import the data
+RecipeListFull <- na.omit(read.csv(file = FileName, stringsAsFactors = FALSE))
+
+# We can drop the MinServings and MaxServings as we just need to know if Recipe and Year exist in file
+RecipeList <- subset(RecipeListFull, select = c("Recipe", "Year"))
+```
+
+Check that the datafile looks correct
+```{r,echo=FALSE}
+# Print the imported dataset RecipeList.dat to check structure
+print(RecipeList)
+```
+
+We now want to create a list containing all the files that we have tab files for. We can reuse our combinedRecipes table from earlier
+
+```{r}
+combinedRecipes <- sqldf('SELECT DISTINCT Recipe, Year FROM combinedRecipes')
+```
+
+We only want to add Recipes that dont already exist in the Recipe.csv. To do this we find out which ones match and then take the negation of this. It is possible that there are no new records so we want to get a count before we create any new data frames
+
+```{r}
+# Find the location of Recipes that dont exists in the Recipe.csv file
+index <- !combinedRecipes$Recipe %in% RecipeList$Recipe
+
+# Get count of records to add
+count <- sum(index, na.rm=TRUE)
+```
+
+Using the index calculated we can then create a new dataframe called RecipeAdd.dat which only has new recipes that need to be added to Recipe.csv.
+
+```{r}
+# If count is greater than 0, then create a dataframe RecipeAdd that consists of all the recipes that need to be added
+if (count != 0) {
+  RecipeAdd <- combinedRecipes[index, ]
+  
+  # Add columns to dataframe RecipeAdd so we can merge it with combinedRecipes
+  # This is a placeholder. Later we will put the actual values in
+  RecipeAdd$MinServings= ''
+  RecipeAdd$MaxServings= ''
+} 
+``` 
+
+
+Now we just write out the RecipeListFull.dat dataframe to replace the existing Recipes.csv file specifying we dont want the index
+
+```{r}
+# If we had new records, write the RecipeAdd data out to file Recipes.csv
+if (count != 0) {
+  write.csv(RecipeAdd, file = "Recipes.csv", row.names=FALSE)
+}
+```
+
+
+
+
+
+
+

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html>
+<head>
+</head>
+<body>
+<p>A brief outline for the final project.</p>
+<p>You task will be to combine the various individual recipe files into a single table named Ingredients. This table will have, at minimum, the columns</p>
+<ul>
+<li>Recipe</li>
+<li>Year</li>
+<li>Amount</li>
+<li>Measure</li>
+<li>Ingredient</li>
+</ul>
+<p>The combination of Recipe and Year must be unique and may be used a keys for indexes in other tables. The recipes will be summarized in a table named Recipes, with, at minimum, columns</p>
+<ul>
+<li>Recipe</li>
+<li>Year</li>
+<li>MinServings</li>
+<li>MaxServings</li>
+</ul>
+<p>Ingredient should be a key into the FOOD_DES table, matching Long_Desc.&nbsp;</p>
+<p>Measure should be a key into the WEIGHT table, matching&nbsp;Msre_Desc.</p>
+<p>We should be able to calculate grams for each ingredient by referencing the WEIGHT table and FOOD_DES table. We can calculate calories from gram weight, and macro nutrient information in the FOOD_DES table.</p>
+<p>Open questions:</p>
+<p>Should we have a table that links recipe name to the original PDF files, or should we use file naming conventions to maintain the relationship?</p>
+<p>I have an additional table that pairs two recipe PDF names with an index for each pair. This can be used to link back to the original Rmd or SAS used to generate individual recipe files. Should this be maintained as part of the final project, or should we rely on file naming conventions?</p>
+<p></p>
+<p>Possible analysis:</p>
+<p>Compute total calories per recipe, and, where possible, calories per serving. Compare this to Wansink Table 1 and to the JoyOfCooking data set. Use minimum and maximum recipes to show the upper and lower limits to calories per serving. Compute and analyze caloric density.</p>
+<p>Determine the 20 most common ingredients that are found in both sets of recipes, 1936 and 2006. What specific ingredients are associated with changes between 1936 and 2006? Do this for both specific ingredient names ("oil, canola") and general names "oil".</p>
+<p></p>
+<p></p>
+<p>Collaborations:</p>
+<p>I will allow for small groups, 2-4 people, for this project. The requirements are</p>
+<p>1. There be a unique type of analysis for each person, so if there are groups larger than 2, we will need discussion of other possible analysis.</p>
+<p>2. Each code block in the final project submission must have authorship clearly identified, and must include comments from the author.</p>
+<p></p>
+<p>Packages.</p>
+<p>You may use any external libraries you wish for this project. However, the functions of each library must be clearly documented and explained in terms of base R. Don't make me try to remember what the various tidyverse pipe operators are supposed to be doing.</p>
+<p></p>
+</body>
+</html>

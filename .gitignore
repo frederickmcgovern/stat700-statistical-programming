@@ -1,0 +1,23 @@
+# R
+.Rhistory
+.RData
+.Rproj.user/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Python
+__pycache__/
+*.pyc
+
+# Local environments
+.venv/
+venv/
+
+# Data (exclude raw datasets unless tiny/sanitized)
+data/
+raw_data/
+
+# OS junk (only if it appears)
+.DS_Store
+Thumbs.db
